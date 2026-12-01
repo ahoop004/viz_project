@@ -89,4 +89,10 @@ class DataProcessor:
             elif scaling == "z-score":
                 values = (values - mean) / (std or 1)
             coordinates.append(values)
-        return zip(*coordinates)
+        padding = (0,) * (3 - len(coordinates))
+        return (point + padding for point in zip(*coordinates))
+
+    def get_spatial_bounds(self, keys, scaling):
+        limits = self.stats.loc[["min", "max"]]
+        minimum, maximum = self.get_coordinates(limits, keys, scaling)
+        return tuple(value for bounds in zip(minimum, maximum) for value in bounds)

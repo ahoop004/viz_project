@@ -10,6 +10,8 @@ PALETTES = {
 
 
 class VTKScatterplot:
+    DEFAULT_POINT_COLOR = (0.42, 0.76, 0.96)
+
     def __init__(self, widget):
         self.widget = widget
         self.renderer = vtk.vtkRenderer()
@@ -19,7 +21,16 @@ class VTKScatterplot:
         self.render_window.AddRenderer(self.renderer)
 
         self.interactor = self.render_window.GetInteractor()
-        self.interactor.SetInteractorStyle(vtk.vtkInteractorStyleTrackballCamera())
+        self.trackball_style = vtk.vtkInteractorStyleTrackballCamera()
+        self.planar_style = vtk.vtkInteractorStyleImage()
+        self.planar_style.SetInteractionModeToImage2D()
+        # Keep the built-in X and Y view shortcuts in the XY plane.
+        self.planar_style.SetXViewRightVector(1, 0, 0)
+        self.planar_style.SetXViewUpVector(0, 1, 0)
+        self.planar_style.SetYViewUpVector(0, 1, 0)
+        self.dimensions = 0
+        self.spatial_view = None
+        self.needs_frame = True
 
         self.polydata = vtk.vtkPolyData()
         self.points = vtk.vtkPoints()
@@ -38,16 +49,16 @@ class VTKScatterplot:
         self.mapper.SetLookupTable(self.lookup_table)
         self.mapper.SetScalarModeToUsePointData()
         self.mapper.SetColorModeToMapScalars()
-        self.mapper.ScalarVisibilityOn()
+        self.mapper.ScalarVisibilityOff()
         self.mapper.UseLookupTableScalarRangeOn()
 
         self.point_actor = vtk.vtkActor()
         self.point_actor.SetMapper(self.mapper)
+        self.point_actor.GetProperty().SetColor(*self.DEFAULT_POINT_COLOR)
         self.renderer.AddActor(self.point_actor)
 
         self.axes = vtk.vtkCubeAxesActor()
         self.axes.SetCamera(self.renderer.GetActiveCamera())
-        self.axes.SetFlyModeToClosestTriad()
         self.axes.SetScreenSize(8)
         self.renderer.AddActor(self.axes)
 
@@ -82,16 +93,19 @@ class VTKScatterplot:
         self.highlight_actor.VisibilityOff()
         self.renderer.AddActor(self.highlight_actor)
 
-    def update(self, coordinates, color_values, titles):
+    def update(self, coordinates, color_values, titles, spatial_view, frame_bounds):
         self.points.Reset()
         self.vertices.Reset()
         self.scalars.Reset()
 
-        for point, color_value in zip(coordinates, color_values):
+        for point in coordinates:
             point_id = self.points.InsertNextPoint(point)
             self.vertices.InsertNextCell(1)
             self.vertices.InsertCellPoint(point_id)
-            self.scalars.InsertNextValue(float(color_value))
+        if color_values is not None:
+            for value in color_values:
+                self.scalars.InsertNextValue(float(value))
+        self.mapper.SetScalarVisibility(color_values is not None)
 
         self.points.Modified()
         self.vertices.Modified()
@@ -99,20 +113,29 @@ class VTKScatterplot:
         self.polydata.DeleteCells()
         self.polydata.Modified()
 
-        self.axes.SetVisibility(not color_values.empty)
-        self.scalar_bar.SetVisibility(not color_values.empty)
-        if color_values.empty:
+        if spatial_view != self.spatial_view:
+            self.spatial_view = spatial_view
+            self.dimensions = len(titles)
+            self.set_default_view()
+            self.needs_frame = True
+
+        visible = self.points.GetNumberOfPoints() > 0
+        self.axes.SetVisibility(visible)
+        self.scalar_bar.SetVisibility(visible and color_values is not None)
+        if not visible:
             return
 
-        previous_axes = (self.axes.GetXTitle(), self.axes.GetYTitle(), self.axes.GetZTitle())
         bounds = self.polydata.GetBounds()
         self.axes.SetBounds(bounds)
-        x_title, y_title, z_title = titles
+        x_title, y_title, z_title = tuple(titles) + ("",) * (3 - self.dimensions)
         self.axes.SetXTitle(x_title)
         self.axes.SetYTitle(y_title)
         self.axes.SetZTitle(z_title)
-        if previous_axes != tuple(titles):
-            self.frame_camera(bounds)
+        self.axes.SetYAxisVisibility(self.dimensions >= 2)
+        self.axes.SetZAxisVisibility(self.dimensions == 3)
+        if self.needs_frame:
+            self.frame_camera(frame_bounds)
+            self.needs_frame = False
         else:
             self.renderer.ResetCameraClippingRange(bounds)
 
@@ -153,11 +176,28 @@ class VTKScatterplot:
 
     def set_default_view(self):
         camera = self.renderer.GetActiveCamera()
-        camera.SetPosition(1.4, -1.8, 1.05)
+        planar = self.dimensions in (1, 2)
+        camera.SetParallelProjection(planar)
+        self.interactor.SetInteractorStyle(self.planar_style if planar else self.trackball_style)
+        if planar:
+            camera.SetPosition(0, 0, 1)
+            camera.SetViewUp(0, 1, 0)
+            self.axes.SetFlyModeToStaticTriad()
+        else:
+            camera.SetPosition(1.4, -1.8, 1.05)
+            camera.SetViewUp(0, 0, 1)
+            self.axes.SetFlyModeToClosestTriad()
         camera.SetFocalPoint(0, 0, 0)
-        camera.SetViewUp(0, 0, 1)
         camera.SetWindowCenter(0.18, 0)
 
     def frame_camera(self, bounds):
         self.renderer.ResetCamera(bounds)
-        self.renderer.GetActiveCamera().Zoom(0.88)
+        camera = self.renderer.GetActiveCamera()
+        if camera.GetParallelProjection():
+            width, height = self.renderer.GetSize()
+            aspect = width / height if width and height else 1
+            span = max((bounds[1] - bounds[0]) / aspect, bounds[3] - bounds[2])
+            if span:
+                camera.SetParallelScale(span / 1.44)
+        else:
+            camera.Zoom(0.88)

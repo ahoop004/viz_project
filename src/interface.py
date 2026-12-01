@@ -2,9 +2,11 @@ from math import floor, log10
 
 import pandas as pd
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QLabel, QMainWindow, QPushButton, QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QColorDialog, QComboBox, QDockWidget, QDoubleSpinBox, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QSlider, QToolButton,
+    QVBoxLayout, QWidget,
 )
 from superqt import QDoubleRangeSlider
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
@@ -56,16 +58,19 @@ class Interface(QMainWindow):
         self.mapping_rows = []
         for index, label in enumerate(("X axis", "Y axis", "Z axis", "Color")):
             dropdown = self.add_dropdown(
-                controls, label, (), lambda _, i=index: self.mapping_changed(i)
+                controls, label, ("None",), lambda _, i=index: self.mapping_changed(i)
             )
             self.variables.append(dropdown)
-            row = QVBoxLayout()
+            row = QWidget()
+            layout = QVBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            row.hide()
             controls.addRow(row)
-            self.mapping_rows.append(row)
+            self.mapping_rows.append(layout)
         self.scaling = self.add_dropdown(controls, "Coordinate scaling", SCALING, self.update_plot)
         reset_ranges = QPushButton("Reset Ranges")
         reset_ranges.clicked.connect(
-            lambda: self.reset_filter_values([box.currentData() for box in self.variables])
+            lambda: self.reset_filter_values({box.currentData() for box in self.variables} - {None})
         )
         controls.addRow(reset_ranges)
         controls = self.add_section(sections, "Appearance")
@@ -73,6 +78,11 @@ class Interface(QMainWindow):
         self.color_range = self.add_dropdown(
             controls, "Color range", ("Full dataset", "Filtered dataset"), self.update_color
         )
+        self.palette.setEnabled(False)
+        self.color_range.setEnabled(False)
+        self.uniform_color_button = QPushButton("Choose color…")
+        self.uniform_color_button.clicked.connect(self.choose_uniform_color)
+        controls.addRow("Point color", self.uniform_color_button)
 
         self.point_size = QSlider(Qt.Orientation.Horizontal)
         self.point_size.setRange(1, 14)
@@ -185,12 +195,13 @@ class Interface(QMainWindow):
                 variable["categories"] = labels
             variables[key] = variable
 
-        previous = self.data_processor.variables if self.data_processor is not None else {}
-        if self.data_processor is None:
+        first_load = self.data_processor is None
+        previous = {} if first_load else self.data_processor.variables
+        if first_load:
             self.data_processor = DataProcessor()
         self.data_processor.set_data(data, variables)
         self.sync_filters(previous)
-        self.populate_mappings()
+        self.populate_mappings(self.DEFAULT_VARIABLES if first_load else None)
         self.update_plot()
         self.catalog.update_statuses()
         self.catalog.show_details(self.catalog.tree.currentItem())
@@ -204,17 +215,17 @@ class Interface(QMainWindow):
     def populate_mappings(self, preferred=None):
         variables = self.data_processor.variables
         for i, dropdown in enumerate(self.variables):
-            current = preferred[i] if preferred else dropdown.currentData()
+            current = preferred[i] if preferred is not None else dropdown.currentData()
             choices = {
                 key: var["name"] for key, var in variables.items()
                 if var["type"] == "numerical" or (i == 3 and var["type"] in ("categorical", "ordinal"))
             }
-            selected = current if current in choices else self.DEFAULT_VARIABLES[i]
             with QSignalBlocker(dropdown):
                 dropdown.clear()
+                dropdown.addItem("None", None)
                 for key, label in choices.items():
                     dropdown.addItem(label, key)
-                dropdown.setCurrentIndex(list(choices).index(selected) if selected in choices else 0)
+                dropdown.setCurrentIndex(list(choices).index(current) + 1 if current in choices else 0)
                 dropdown.setEnabled(bool(choices))
             self.replace_mapping_filter(i)
 
@@ -228,35 +239,50 @@ class Interface(QMainWindow):
             target = ranges if variables[key]["type"] == "numerical" else categories
             target[key] = self.filter_values[key]
         self.filtered_data = self.data_processor.get_filtered_data(ranges, categories)
-        if all(keys):
-            mappings = [variables[key] for key in keys]
-            data = self.filtered_data.dropna(subset=[var["column"] for var in mappings])
-            scaling = SCALING[self.scaling.currentText()]
-            coordinates = self.data_processor.get_coordinates(data, keys[:3], scaling)
-            color = mappings[-1]
+        spatial = [key for key in keys[:3] if key is not None]
+        color = variables.get(keys[-1])
+        scaling = SCALING[self.scaling.currentText()]
+        titles = []
+        if spatial:
+            axes = [variables[key] for key in spatial]
+            columns = [axis["column"] for axis in axes]
+            if color is not None:
+                columns.append(color["column"])
+            data = self.filtered_data.dropna(subset=columns)
+            for axis in axes:
+                unit = scaling or axis["unit"]
+                titles.append(f"{axis['name']} ({unit})" if unit else axis["name"])
+        else:
+            data = self.filtered_data.iloc[:0]
+        values = None
+        if color is not None:
             values = data[color["column"]]
             if "categories" in color:
                 values = values.map({code: index for index, code in enumerate(color["categories"])})
-            titles = []
-            for var in mappings[:3]:
-                unit = scaling or var["unit"]
-                titles.append(f"{var['name']} ({unit})" if unit else var["name"])
-            self.plot.update(coordinates, values, titles)
-        else:
-            data = self.filtered_data.iloc[:0]
-            self.plot.update((), data["SEQN"], ())
+        coordinates = self.data_processor.get_coordinates(data, spatial, scaling)
+        frame = self.data_processor.get_spatial_bounds(spatial, scaling) if not data.empty else ()
+        self.plot.update(coordinates, values, titles, (tuple(keys[:3]), scaling), frame)
         self.point_selection.set_displayed_data(data, variables)
         self.statusBar().showMessage(f"Visible participants: {len(data):,}")
         self.update_color()
 
     def update_color(self):
         key = self.variables[-1].currentData()
-        variable = self.data_processor.variables[key] if key else None
+        variable = self.data_processor.variables[key] if key is not None else None
+        self.palette.setEnabled(variable is not None)
+        self.uniform_color_button.setEnabled(variable is None)
         self.color_range.setEnabled(bool(variable and variable["type"] == "numerical"))
-        if self.plot.polydata.GetNumberOfPoints():
+        if variable is not None and self.plot.polydata.GetNumberOfPoints():
             source = self.filtered_data if self.color_range.currentIndex() else self.data_processor.data
             self.plot.update_colors(variable, self.palette.currentText(), source[variable["column"]])
         self.plot.render()
+
+    def choose_uniform_color(self):
+        properties = self.plot.point_actor.GetProperty()
+        color = QColorDialog.getColor(QColor.fromRgbF(*properties.GetColor()), self, "Point color")
+        if color.isValid():
+            properties.SetColor(color.redF(), color.greenF(), color.blueF())
+            self.plot.render()
 
     def update_appearance(self):
         properties = self.plot.point_actor.GetProperty()
@@ -275,6 +301,7 @@ class Interface(QMainWindow):
         with QSignalBlocker(self.point_size), QSignalBlocker(self.opacity):
             self.point_size.setValue(self.DEFAULT_POINT_SIZE)
             self.opacity.setValue(100)
+        self.plot.point_actor.GetProperty().SetColor(*self.plot.DEFAULT_POINT_COLOR)
         self.update_appearance()
         self.update_plot()
 
@@ -340,6 +367,7 @@ class Interface(QMainWindow):
             widget.hide()
             widget.deleteLater()
         key = self.variables[index].currentData()
+        layout.parentWidget().setVisible(key is not None)
         if key is not None:
             widget, refresh = self.make_filter_controls(key)
             layout.addWidget(widget)
