@@ -1,77 +1,117 @@
-class Interface:
-    VARIABLE_NAMES = ["Age", "BMI", "Waist", "Systolic BP", "Diastolic BP"]
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import (
+    QComboBox, QDockWidget, QFormLayout, QLabel, QMainWindow, QPushButton,
+    QSlider, QSpinBox, QWidget,
+)
+from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
-    def __init__(self, data_processor, plot):
+from .data_processor import VARIABLES
+from .point_selection import PointSelection
+from .vtk_scatterplot import VTKScatterplot
+
+
+class Interface(QMainWindow):
+    DEFAULT_VARIABLES = ("Age", "BMI", "Waist", "Systolic BP")
+    DEFAULT_POINT_SIZE = 6
+
+    def __init__(self, data_processor):
+        super().__init__()
         self.data_processor = data_processor
-        self.plot = plot
+        self.setWindowTitle("NHANES Interactive Explorer")
+        self.resize(1100, 750)
 
-        self.x_name = "Age"
-        self.y_name = "BMI"
-        self.z_name = "Waist"
-        self.color_name = "Systolic BP"
+        self.vtk_widget = QVTKRenderWindowInteractor(self)
+        self.setCentralWidget(self.vtk_widget)
+        self.plot = VTKScatterplot(self.vtk_widget)
 
-        self.max_age = None
-        self.age_filter_enabled = False
-        self.point_selection = None
+        controls = self.add_panel("Visualization", Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.variables = []
+        for label in ("X axis", "Y axis", "Z axis", "Color"):
+            dropdown = QComboBox()
+            dropdown.addItems(list(VARIABLES))
+            dropdown.currentTextChanged.connect(self.update_plot)
+            controls.addRow(label, dropdown)
+            self.variables.append(dropdown)
 
-        self.setup_controls()
+        self.point_size = QSlider(Qt.Orientation.Horizontal)
+        self.point_size.setRange(1, 14)
+        self.point_size.valueChanged.connect(self.update_appearance)
+        controls.addRow("Point size", self.point_size)
 
-    def setup_controls(self):
-        self.plot.interactor.AddObserver("KeyPressEvent", self.on_key_press)
+        self.opacity = QSlider(Qt.Orientation.Horizontal)
+        self.opacity.setRange(1, 100)
+        self.opacity.valueChanged.connect(self.update_appearance)
+        controls.addRow("Opacity (%)", self.opacity)
 
-    def set_point_selection(self, selection):
-        self.point_selection = selection
-        selection.set_dataframe(self.data_processor.data)
-        self.update_plot()
+        reset_camera = QPushButton("Reset camera")
+        reset_camera.clicked.connect(self.plot.reset_camera)
+        controls.addRow(reset_camera)
+
+        reset_visualization = QPushButton("Reset visualization settings")
+        reset_visualization.clicked.connect(self.reset_visualization)
+        controls.addRow(reset_visualization)
+
+        participants = self.add_panel("Participants", Qt.DockWidgetArea.RightDockWidgetArea)
+        ages = data_processor.data[VARIABLES["Age"]]
+        youngest, oldest = int(ages.min()), int(ages.max())
+        self.min_age = QSpinBox()
+        self.min_age.setRange(youngest, oldest)
+        self.min_age.setValue(youngest)
+        self.min_age.valueChanged.connect(self.update_plot)
+        participants.addRow("Minimum age", self.min_age)
+
+        self.max_age = QSpinBox()
+        self.max_age.setRange(youngest, oldest)
+        self.max_age.setValue(oldest)
+        self.max_age.valueChanged.connect(self.update_plot)
+        participants.addRow("Maximum age", self.max_age)
+
+        reset_filters = QPushButton("Reset filters")
+        reset_filters.clicked.connect(self.reset_filters)
+        participants.addRow(reset_filters)
+
+        info = QLabel()
+        info.setWordWrap(True)
+        participants.addRow(info)
+        self.point_selection = PointSelection(self.plot, info)
+
+    def add_panel(self, title, area):
+        dock = QDockWidget(title, self)
+        dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        panel = QWidget()
+        layout = QFormLayout(panel)
+        dock.setWidget(panel)
+        self.addDockWidget(area, dock)
+        return layout
 
     def update_plot(self):
-        max_age = self.max_age if self.age_filter_enabled else None
-        filtered_data = self.data_processor.get_plot_data(
-            self.x_name, self.y_name, self.z_name, self.color_name, max_age
+        names = [dropdown.currentText() for dropdown in self.variables]
+        data = self.data_processor.get_plot_data(
+            *names, min_age=self.min_age.value(), max_age=self.max_age.value()
         )
+        self.plot.update(data, *names)
+        self.point_selection.set_displayed_data(data)
+        self.statusBar().showMessage(f"Visible participants: {len(data):,}")
+        self.plot.render()
 
-        self.plot.update(
-            filtered_data, self.x_name, self.y_name, self.z_name, self.color_name
-        )
+    def update_appearance(self):
+        properties = self.plot.point_actor.GetProperty()
+        properties.SetPointSize(self.point_size.value())
+        properties.SetOpacity(self.opacity.value() / 100)
+        self.plot.render()
 
-        if self.point_selection is not None:
-            self.point_selection.set_displayed_rows(filtered_data.index.tolist())
-
-    def on_key_press(self, obj, event):
-        key = obj.GetKeySym().lower()
-
-        if key == "r":
-            self.reset()
-        elif key in ("x", "y", "z"):
-            self._cycle_axis(key)
-        elif key == "c":
-            self._cycle_color()
-        elif key == "f":
-            self.age_filter_enabled = not self.age_filter_enabled
-            if self.age_filter_enabled and self.max_age is None:
-                self.max_age = 40
-            self.update_plot()
-        elif key in ("bracketleft", "bracketright") and self.age_filter_enabled:
-            step = -5 if key == "bracketleft" else 5
-            self.max_age = max(18, min(80, (self.max_age or 40) + step))
-            self.update_plot()
-
-    def _cycle_axis(self, axis):
-        current = getattr(self, f"{axis}_name")
-        idx = self.VARIABLE_NAMES.index(current)
-        setattr(self, f"{axis}_name", self.VARIABLE_NAMES[(idx + 1) % len(self.VARIABLE_NAMES)])
+    def reset_visualization(self):
+        for dropdown, name in zip(self.variables, self.DEFAULT_VARIABLES):
+            with QSignalBlocker(dropdown):
+                dropdown.setCurrentText(name)
+        with QSignalBlocker(self.point_size), QSignalBlocker(self.opacity):
+            self.point_size.setValue(self.DEFAULT_POINT_SIZE)
+            self.opacity.setValue(100)
+        self.update_appearance()
         self.update_plot()
 
-    def _cycle_color(self):
-        idx = self.VARIABLE_NAMES.index(self.color_name)
-        self.color_name = self.VARIABLE_NAMES[(idx + 1) % len(self.VARIABLE_NAMES)]
-        self.update_plot()
-
-    def reset(self):
-        self.x_name = "Age"
-        self.y_name = "BMI"
-        self.z_name = "Waist"
-        self.color_name = "Systolic BP"
-        self.max_age = None
-        self.age_filter_enabled = False
+    def reset_filters(self):
+        with QSignalBlocker(self.min_age), QSignalBlocker(self.max_age):
+            self.min_age.setValue(self.min_age.minimum())
+            self.max_age.setValue(self.max_age.maximum())
         self.update_plot()

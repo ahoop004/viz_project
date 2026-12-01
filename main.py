@@ -1,4 +1,7 @@
+import os
 from pathlib import Path
+
+from PySide6.QtWidgets import QApplication
 
 from src.data_processor import DataProcessor
 from src.interface import Interface
@@ -7,8 +10,6 @@ from src.nhanes_loader import (
     load_cleaned_data,
     save_cleaned_data,
 )
-from src.point_selection import PointSelection
-from src.vtk_scatterplot import VTKScatterplot
 
 
 def main():
@@ -21,22 +22,15 @@ def main():
         dataframe = load_nhanes_data(data_dir)
         save_cleaned_data(dataframe, csv_path)
 
-    processor = DataProcessor(dataframe)
-    plot = VTKScatterplot()
-
-    selection = PointSelection(
-        plot.renderer,
-        plot.interactor,
-        plot.polydata,
-        plot.info_text,
-        plot.highlight_actor,
-    )
-
-    interface = Interface(processor, plot)
-    interface.set_point_selection(selection)
-    interface.update_plot()
-    plot.start()
+    if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+    app = QApplication([])
+    window = Interface(DataProcessor(dataframe))
+    window.show()
+    window.vtk_widget.Initialize()
+    window.reset_visualization()
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
