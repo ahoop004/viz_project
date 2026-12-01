@@ -1,6 +1,12 @@
 import vtk
+from matplotlib import colormaps
 
 from .data_processor import VARIABLES
+
+PALETTES = {
+    "Rainbow": "rainbow", "Viridis": "viridis", "Plasma": "plasma",
+    "Grayscale": "gray", "Coolwarm": "coolwarm",
+}
 
 
 class VTKScatterplot:
@@ -26,11 +32,6 @@ class VTKScatterplot:
         self.polydata.GetPointData().SetScalars(self.scalars)
 
         self.lookup_table = vtk.vtkLookupTable()
-        self.lookup_table.SetNumberOfTableValues(256)
-        self.lookup_table.SetHueRange(0.667, 0.0)
-        self.lookup_table.SetSaturationRange(1.0, 1.0)
-        self.lookup_table.SetValueRange(1.0, 1.0)
-        self.lookup_table.Build()
 
         self.mapper = vtk.vtkPolyDataMapper()
         self.mapper.SetInputData(self.polydata)
@@ -38,6 +39,7 @@ class VTKScatterplot:
         self.mapper.SetScalarModeToUsePointData()
         self.mapper.SetColorModeToMapScalars()
         self.mapper.ScalarVisibilityOn()
+        self.mapper.UseLookupTableScalarRangeOn()
 
         self.point_actor = vtk.vtkActor()
         self.point_actor.SetMapper(self.mapper)
@@ -46,6 +48,7 @@ class VTKScatterplot:
         self.axes = vtk.vtkCubeAxesActor()
         self.axes.SetCamera(self.renderer.GetActiveCamera())
         self.axes.SetFlyModeToClosestTriad()
+        self.axes.SetScreenSize(8)
         self.renderer.AddActor(self.axes)
 
         self.scalar_bar = vtk.vtkScalarBarActor()
@@ -66,17 +69,13 @@ class VTKScatterplot:
         self.highlight_actor.VisibilityOff()
         self.renderer.AddActor(self.highlight_actor)
 
-    def update(self, data, x_name, y_name, z_name, color_name):
-        plot_columns = [VARIABLES[name] for name in (x_name, y_name, z_name, color_name)]
-        color_col = plot_columns[-1]
-
+    def update(self, coordinates, color_values, axis_names, scaling):
         self.points.Reset()
         self.vertices.Reset()
         self.scalars.Reset()
 
-        for row in data[plot_columns].itertuples(index=False, name=None):
-            x, y, z, color_value = row
-            point_id = self.points.InsertNextPoint(float(x), float(y), float(z))
+        for point, color_value in zip(coordinates, color_values):
+            point_id = self.points.InsertNextPoint(point)
             self.vertices.InsertNextCell(1)
             self.vertices.InsertCellPoint(point_id)
             self.scalars.InsertNextValue(float(color_value))
@@ -87,33 +86,57 @@ class VTKScatterplot:
         self.polydata.DeleteCells()
         self.polydata.Modified()
 
-        self.axes.SetVisibility(not data.empty)
-        self.scalar_bar.SetVisibility(not data.empty)
-        if data.empty:
+        self.axes.SetVisibility(not color_values.empty)
+        self.scalar_bar.SetVisibility(not color_values.empty)
+        if color_values.empty:
             return
 
-        scalar_min = float(data[color_col].min())
-        scalar_max = float(data[color_col].max())
-        if scalar_min == scalar_max:
-            scalar_max = scalar_min + 1.0
-        self.mapper.SetScalarRange(scalar_min, scalar_max)
-        self.lookup_table.SetRange(scalar_min, scalar_max)
-        self.lookup_table.Build()
+        titles = []
+        for name in axis_names:
+            unit = scaling or VARIABLES[name]["unit"]
+            titles.append(f"{name} ({unit})" if unit else name)
 
         previous_axes = (self.axes.GetXTitle(), self.axes.GetYTitle(), self.axes.GetZTitle())
         bounds = self.polydata.GetBounds()
         self.axes.SetBounds(bounds)
-        self.axes.SetXTitle(x_name)
-        self.axes.SetYTitle(y_name)
-        self.axes.SetZTitle(z_name)
-        self.scalar_bar.SetTitle(color_name)
-        if previous_axes != (x_name, y_name, z_name):
+        x_title, y_title, z_title = titles
+        self.axes.SetXTitle(x_title)
+        self.axes.SetYTitle(y_title)
+        self.axes.SetZTitle(z_title)
+        if previous_axes != tuple(titles):
             self.renderer.ResetCamera(bounds)
+
+    def update_colors(self, name, palette, values):
+        variable = VARIABLES[name]
+        categories = variable.get("categories", {})
+        table = self.lookup_table
+        count = len(categories) or 256
+        cmap = colormaps[PALETTES[palette]].resampled(count)
+        table.ResetAnnotations()
+        table.SetIndexedLookup(bool(categories))
+        table.SetNumberOfTableValues(count)
+        for index in range(count):
+            table.SetTableValue(index, *cmap(index))
+
+        if categories:
+            for code, label in categories.items():
+                table.SetAnnotation(vtk.vtkVariant(float(code)), label)
+        else:
+            table.SetRange(float(values.min()), float(values.max()))
+
+        unit = variable["unit"]
+        self.scalar_bar.SetTitle(f"{name} ({unit})" if unit else name)
+        self.scalar_bar.SetPosition(0.82, 0.66 if categories else 0.1)
+        self.scalar_bar.SetHeight(0.32 if categories else 0.8)
+        self.scalar_bar.SetDrawTickLabels(not categories)
+        self.scalar_bar.SetDrawAnnotations(bool(categories))
 
     def render(self):
         self.widget.Render()
 
     def reset_camera(self):
+        if not self.polydata.GetNumberOfPoints():
+            return
         camera = self.renderer.GetActiveCamera()
         camera.SetPosition(0, 0, 1)
         camera.SetFocalPoint(0, 0, 0)
