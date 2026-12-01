@@ -1,0 +1,4 @@
+nhanes_vtk_fixed_src.zip
+data/nhanes_cleaned.csv
+.venv/
+__pycache__/
