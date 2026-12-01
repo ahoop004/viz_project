@@ -3,3 +3,4 @@ vtk
 PySide6
 matplotlib
 lxml
+superqt

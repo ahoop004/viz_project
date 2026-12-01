@@ -72,9 +72,10 @@ class DataProcessor:
                 result = result[result[column] >= minimum]
             if maximum is not None:
                 result = result[result[column] <= maximum]
-        for key, code in categories.items():
-            if code is not None:
-                result = result[result[self.variables[key]["column"]] == code]
+        for key, selected in categories.items():
+            variable = self.variables[key]
+            if selected is not None and (not selected or selected != variable["categories"].keys()):
+                result = result[result[variable["column"]].isin(selected)]
         return result
 
     def get_coordinates(self, data, keys, scaling):
