@@ -1,8 +1,6 @@
 import pandas as pd
 import vtk
 
-from .data_processor import VARIABLES
-
 
 class PointSelection:
     def __init__(self, plot, info_label):
@@ -24,7 +22,8 @@ class PointSelection:
         plot.highlight_polydata.SetPoints(self.highlight_points)
         plot.highlight_polydata.SetVerts(vertices)
 
-    def set_displayed_data(self, data):
+    def set_displayed_data(self, data, variables):
+        self.variables = variables
         self.displayed_data = data.set_index("SEQN")
         if self.selected_seqn in self.displayed_data.index:
             self.show_participant(self.displayed_data.index.get_loc(self.selected_seqn))
@@ -47,16 +46,16 @@ class PointSelection:
         self.selected_seqn = self.displayed_data.index[point_id]
         row = self.displayed_data.iloc[point_id]
         lines = [f"Participant SEQN: {self.selected_seqn:.0f}"]
-        for label, variable in VARIABLES.items():
+        for variable in self.variables.values():
             value = row[variable["column"]]
             if pd.isna(value):
                 detail = "N/A"
-            elif variable["type"] == "categorical":
-                detail = variable["categories"][value]
-            else:
+            elif variable["type"] == "numerical":
                 number = f"{value:.2f}".rstrip("0").rstrip(".")
                 detail = f"{number} {variable['unit']}".strip()
-            lines.append(f"{label}: {detail}")
+            else:
+                detail = variable.get("categories", {}).get(value, str(value))
+            lines.append(f"{variable['name']}: {detail}")
         self.info_label.setText("\n".join(lines))
 
         self.highlight_points.SetPoint(0, self.plot.polydata.GetPoint(point_id))

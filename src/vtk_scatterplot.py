@@ -1,8 +1,6 @@
 import vtk
 from matplotlib import colormaps
 
-from .data_processor import VARIABLES
-
 PALETTES = {
     "Rainbow": "rainbow", "Viridis": "viridis", "Plasma": "plasma",
     "Grayscale": "gray", "Coolwarm": "coolwarm",
@@ -69,7 +67,7 @@ class VTKScatterplot:
         self.highlight_actor.VisibilityOff()
         self.renderer.AddActor(self.highlight_actor)
 
-    def update(self, coordinates, color_values, axis_names, scaling):
+    def update(self, coordinates, color_values, titles):
         self.points.Reset()
         self.vertices.Reset()
         self.scalars.Reset()
@@ -91,11 +89,6 @@ class VTKScatterplot:
         if color_values.empty:
             return
 
-        titles = []
-        for name in axis_names:
-            unit = scaling or VARIABLES[name]["unit"]
-            titles.append(f"{name} ({unit})" if unit else name)
-
         previous_axes = (self.axes.GetXTitle(), self.axes.GetYTitle(), self.axes.GetZTitle())
         bounds = self.polydata.GetBounds()
         self.axes.SetBounds(bounds)
@@ -106,8 +99,7 @@ class VTKScatterplot:
         if previous_axes != tuple(titles):
             self.renderer.ResetCamera(bounds)
 
-    def update_colors(self, name, palette, values):
-        variable = VARIABLES[name]
+    def update_colors(self, variable, palette, values):
         categories = variable.get("categories", {})
         table = self.lookup_table
         count = len(categories) or 256
@@ -119,12 +111,12 @@ class VTKScatterplot:
             table.SetTableValue(index, *cmap(index))
 
         if categories:
-            for code, label in categories.items():
-                table.SetAnnotation(vtk.vtkVariant(float(code)), label)
+            for index, label in enumerate(categories.values()):
+                table.SetAnnotation(vtk.vtkVariant(float(index)), label)
         else:
             table.SetRange(float(values.min()), float(values.max()))
 
-        unit = variable["unit"]
+        name, unit = variable["name"], variable["unit"]
         self.scalar_bar.SetTitle(f"{name} ({unit})" if unit else name)
         self.scalar_bar.SetPosition(0.82, 0.66 if categories else 0.1)
         self.scalar_bar.SetHeight(0.32 if categories else 0.8)

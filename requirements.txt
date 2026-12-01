@@ -2,3 +2,4 @@ pandas
 vtk
 PySide6
 matplotlib
+lxml
