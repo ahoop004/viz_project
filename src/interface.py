@@ -1,14 +1,14 @@
-from math import ceil, floor
+from math import ceil, floor, log10
 
 import pandas as pd
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDockWidget, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
-    QMainWindow, QPushButton, QScrollArea, QSlider, QWidget,
+    QComboBox, QDockWidget, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    QMainWindow, QPushButton, QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget,
 )
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
-from .data_processor import DERIVED, KNOWN_VARIABLES, SCALING, VARIABLES, DataProcessor
+from .data_processor import DERIVED, KNOWN_VARIABLES, SCALING, DataProcessor
 from .nhanes_loader import joined_column, load_nhanes_data
 from .point_selection import PointSelection
 from .variable_tree import VariableTree
@@ -35,18 +35,25 @@ class Interface(QMainWindow):
 
         self.catalog = VariableTree(data_dir)
         self.catalog.apply_button.clicked.connect(self.apply_selection)
-        self.add_panel("Variable catalog", Qt.DockWidgetArea.LeftDockWidgetArea, self.catalog)
+        view_menu = self.menuBar().addMenu("View")
+        catalog_dock = self.add_panel("Variable catalog", Qt.DockWidgetArea.LeftDockWidgetArea, self.catalog)
 
         panel = QWidget()
-        controls = QFormLayout(panel)
+        sections = QVBoxLayout(panel)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(panel)
-        self.add_panel("Visualization and participants", Qt.DockWidgetArea.RightDockWidgetArea, scroll)
+        controls_dock = self.add_panel("Plot controls", Qt.DockWidgetArea.RightDockWidgetArea, scroll)
+        for dock in (catalog_dock, controls_dock):
+            view_menu.addAction(dock.toggleViewAction())
+        self.resizeDocks([catalog_dock, controls_dock], [340, 300], Qt.Orientation.Horizontal)
+
+        controls = self.add_section(sections, "Visualization")
         self.variables = []
         for label in ("X axis", "Y axis", "Z axis", "Color"):
             self.variables.append(self.add_dropdown(controls, label, (), self.update_plot))
-        self.scaling = self.add_dropdown(controls, "Scaling", SCALING, self.update_plot)
+        self.scaling = self.add_dropdown(controls, "Coordinate scaling", SCALING, self.update_plot)
+        controls = self.add_section(sections, "Appearance")
         self.palette = self.add_dropdown(controls, "Palette", PALETTES, self.update_color)
         self.color_range = self.add_dropdown(
             controls, "Color range", ("Full dataset", "Filtered dataset"), self.update_color
@@ -70,49 +77,55 @@ class Interface(QMainWindow):
         reset_visualization.clicked.connect(self.reset_visualization)
         controls.addRow(reset_visualization)
 
-        controls.addRow(QLabel("Cohort filters"))
-        self.category_filters = {}
-        for name in ("Gender", "Race/ethnicity"):
-            dropdown = self.add_dropdown(controls, name, ["Any"], self.update_plot)
-            for code, label in VARIABLES[name]["categories"].items():
-                dropdown.addItem(label, code)
-            self.category_filters[name] = dropdown
+        controls = self.add_section(sections, "Filters")
+        self.filters = {}
+        self.filter_choice = QComboBox()
+        controls.addRow("Variable", self.filter_choice)
+        self.add_filter_button = QPushButton("Add Filter")
+        self.add_filter_button.setEnabled(False)
+        self.add_filter_button.clicked.connect(self.add_selected_filter)
+        controls.addRow(self.add_filter_button)
+        self.filter_rows = QFormLayout()
+        controls.addRow(self.filter_rows)
+        buttons = QHBoxLayout()
+        for text, handler in (("Reset Filters", self.reset_filters), ("Clear Filters", self.clear_filters)):
+            button = QPushButton(text)
+            button.clicked.connect(handler)
+            buttons.addWidget(button)
+        controls.addRow(buttons)
 
-        controls.addRow("", QLabel("Minimum / maximum"))
-        self.range_filters = {}
-        for name in ("Age", "BMI", "Systolic BP", "Diastolic BP"):
-            variable = VARIABLES[name]
-            row = QHBoxLayout()
-            limits = []
-            for bound in ("Minimum", "Maximum"):
-                spin = QDoubleSpinBox()
-                spin.setDecimals(0 if name == "Age" else 2)
-                spin.setRange(-1, 0)
-                spin.setSpecialValueText("Any")
-                spin.setValue(spin.minimum())
-                spin.setAccessibleName(f"{bound} {name}")
-                spin.setKeyboardTracking(False)
-                spin.valueChanged.connect(self.update_plot)
-                row.addWidget(spin)
-                limits.append(spin)
-            controls.addRow(f"{name} ({variable['unit']})", row)
-            self.range_filters[name] = limits
-
-        reset_filters = QPushButton("Reset filters")
-        reset_filters.clicked.connect(self.reset_filters)
-        controls.addRow(reset_filters)
-
+        controls = self.add_section(sections, "Selected participant")
         info = QLabel()
         info.setWordWrap(True)
         info.setTextFormat(Qt.TextFormat.PlainText)
         controls.addRow(info)
         self.point_selection = PointSelection(self.plot, info)
+        sections.addStretch()
 
     def add_panel(self, title, area, panel):
         dock = QDockWidget(title, self)
-        dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
         dock.setWidget(panel)
         self.addDockWidget(area, dock)
+        return dock
+
+    def add_section(self, sections, title):
+        button = QToolButton()
+        button.setText(title)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setCheckable(True)
+        button.setChecked(True)
+        button.setArrowType(Qt.ArrowType.DownArrow)
+        body = QWidget()
+        button.toggled.connect(body.setVisible)
+        button.toggled.connect(
+            lambda expanded: button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        )
+        sections.addWidget(button)
+        sections.addWidget(body)
+        form = QFormLayout(body)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        return form
 
     def add_dropdown(self, layout, label, choices, update):
         dropdown = QComboBox()
@@ -154,17 +167,10 @@ class Interface(QMainWindow):
                 variable["categories"] = labels
             variables[key] = variable
 
-        initial = self.data_processor is None
-        if initial:
+        if self.data_processor is None:
             self.data_processor = DataProcessor()
         self.data_processor.set_data(data, variables)
-        if initial:
-            for name, limits in self.range_filters.items():
-                low, high, *_ = self.data_processor.stats[VARIABLES[name]["column"]].fillna(0)
-                for spin in limits:
-                    with QSignalBlocker(spin):
-                        spin.setRange(floor(low) - 1, ceil(high))
-                        spin.setValue(spin.minimum())
+        self.sync_filters()
         self.populate_mappings()
         self.update_plot()
         self.catalog.update_statuses()
@@ -197,11 +203,12 @@ class Interface(QMainWindow):
             return
         variables = self.data_processor.variables
         keys = [dropdown.currentData() for dropdown in self.variables]
-        ranges = {
-            name: [None if spin.value() == spin.minimum() else spin.value() for spin in limits]
-            for name, limits in self.range_filters.items()
-        }
-        categories = {name: dropdown.currentData() for name, dropdown in self.category_filters.items()}
+        ranges, categories = {}, {}
+        for key, (_, widgets) in self.filters.items():
+            if len(widgets) == 2:
+                ranges[key] = self.filter_value(widgets)
+            else:
+                categories[key] = self.filter_value(widgets)
         self.filtered_data = self.data_processor.get_filtered_data(ranges, categories)
         if all(keys):
             mappings = [variables[key] for key in keys]
@@ -253,12 +260,104 @@ class Interface(QMainWindow):
         self.update_appearance()
         self.update_plot()
 
+    def populate_filter_choices(self):
+        previous = self.filter_choice.currentData()
+        self.filter_choice.clear()
+        index = 0
+        for key, variable in self.data_processor.variables.items():
+            if key not in self.filters and variable["type"] != "identifier":
+                if key == previous:
+                    index = self.filter_choice.count()
+                self.filter_choice.addItem(variable["name"], key)
+        self.filter_choice.setCurrentIndex(index)
+        available = self.filter_choice.count() > 0
+        self.filter_choice.setEnabled(available)
+        self.add_filter_button.setEnabled(available)
+
+    def filter_value(self, widgets):
+        if len(widgets) == 2:
+            return tuple(None if spin.value() == spin.minimum() else spin.value() for spin in widgets)
+        return widgets[0].currentData()
+
+    def sync_filters(self):
+        previous = self.filters.copy()
+        for key, (row, widgets) in previous.items():
+            value = self.filter_value(widgets)
+            self.filter_rows.removeRow(row)
+            del self.filters[key]
+            var = self.data_processor.variables.get(key)
+            if var and var["type"] != "identifier" and (var["type"] == "numerical") == (len(widgets) == 2):
+                self.add_filter(key, value)
+        self.populate_filter_choices()
+
+    def add_selected_filter(self):
+        self.add_filter(self.filter_choice.currentData())
+        self.populate_filter_choices()
+
+    def add_filter(self, key, value=None):
+        if key is None or key in self.filters:
+            return
+        variable = self.data_processor.variables[key]
+        title = variable["name"]
+        unit = variable["unit"]
+        row = QGroupBox(f"{title} ({unit})" if unit else title)
+        form = QFormLayout(row)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        widgets = []
+        if variable["type"] == "numerical":
+            low, high, *_ = self.data_processor.stats[variable["column"]].fillna(0)
+            magnitude = max(abs(low), abs(high))
+            decimals = min(12, max(2, 3 - floor(log10(magnitude)))) if magnitude else 2
+            scale = 10 ** decimals
+            lower = (floor(low * scale) - 1) / scale
+            upper = ceil(high * scale) / scale
+            for label, saved in zip(("Minimum", "Maximum"), value or (None, None)):
+                spin = QDoubleSpinBox()
+                spin.setDecimals(decimals)
+                spin.setRange(lower, upper)
+                spin.setSingleStep(max(1 / scale, (high - low) / 100))
+                spin.setSpecialValueText("Any")
+                spin.setValue(saved if saved is not None and lower < saved <= upper else lower)
+                spin.setKeyboardTracking(False)
+                spin.valueChanged.connect(self.update_plot)
+                form.addRow(label, spin)
+                widgets.append(spin)
+        else:
+            dropdown = QComboBox()
+            dropdown.addItem("Any")
+            for code, label in variable["categories"].items():
+                dropdown.addItem(label, code)
+                if code == value:
+                    dropdown.setCurrentIndex(dropdown.count() - 1)
+            dropdown.currentIndexChanged.connect(self.update_plot)
+            form.addRow(dropdown)
+            widgets.append(dropdown)
+        remove = QPushButton("Remove")
+        remove.clicked.connect(lambda: self.remove_filter(key))
+        form.addRow(remove)
+        self.filters[key] = row, widgets
+        self.filter_rows.addRow(row)
+
+    def remove_filter(self, key):
+        row, _ = self.filters.pop(key)
+        self.filter_rows.removeRow(row)
+        self.populate_filter_choices()
+        self.update_plot()
+
+    def clear_filters(self):
+        for row, _ in self.filters.values():
+            self.filter_rows.removeRow(row)
+        self.filters.clear()
+        if self.data_processor is not None:
+            self.populate_filter_choices()
+        self.update_plot()
+
     def reset_filters(self):
-        for dropdown in self.category_filters.values():
-            with QSignalBlocker(dropdown):
-                dropdown.setCurrentIndex(0)
-        for limits in self.range_filters.values():
-            for spin in limits:
-                with QSignalBlocker(spin):
-                    spin.setValue(spin.minimum())
+        for _, widgets in self.filters.values():
+            for widget in widgets:
+                with QSignalBlocker(widget):
+                    if isinstance(widget, QDoubleSpinBox):
+                        widget.setValue(widget.minimum())
+                    else:
+                        widget.setCurrentIndex(0)
         self.update_plot()

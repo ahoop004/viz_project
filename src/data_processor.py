@@ -59,22 +59,22 @@ class DataProcessor:
         self.data = dataframe
         self.variables = variables
         columns = {var["column"] for var in variables.values() if var["type"] == "numerical"}
-        columns.update(VARIABLES[name]["column"] for name in ("Age", "BMI", "Systolic BP", "Diastolic BP"))
         numerical = dataframe[sorted(columns)]
-        self.stats = numerical.agg(["min", "max", "mean"])
-        self.stats.loc["std"] = numerical.std(ddof=0)
+        self.stats = numerical.agg(["min", "max", "mean"]) if columns else numerical.iloc[:0]
+        if columns:
+            self.stats.loc["std"] = numerical.std(ddof=0)
 
     def get_filtered_data(self, ranges, categories):
         result = self.data
-        for name, (minimum, maximum) in ranges.items():
-            column = VARIABLES[name]["column"]
+        for key, (minimum, maximum) in ranges.items():
+            column = self.variables[key]["column"]
             if minimum is not None:
                 result = result[result[column] >= minimum]
             if maximum is not None:
                 result = result[result[column] <= maximum]
-        for name, code in categories.items():
+        for key, code in categories.items():
             if code is not None:
-                result = result[result[VARIABLES[name]["column"]] == code]
+                result = result[result[self.variables[key]["column"]] == code]
         return result
 
     def get_coordinates(self, data, keys, scaling):

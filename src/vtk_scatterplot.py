@@ -1,3 +1,5 @@
+from textwrap import fill
+
 import vtk
 from matplotlib import colormaps
 
@@ -52,7 +54,20 @@ class VTKScatterplot:
         self.scalar_bar = vtk.vtkScalarBarActor()
         self.scalar_bar.SetLookupTable(self.lookup_table)
         self.scalar_bar.SetNumberOfLabels(5)
+        self.scalar_bar.SetLabelFormat("%.4g")
+        self.scalar_bar.SetWidth(0.12)
+        self.scalar_bar.SetUnconstrainedFontSize(True)
+        for prop in (
+            self.scalar_bar.GetTitleTextProperty(),
+            self.scalar_bar.GetLabelTextProperty(),
+            self.scalar_bar.GetAnnotationTextProperty(),
+        ):
+            prop.SetFontSize(11)
+            prop.BoldOff()
+            prop.ItalicOff()
+            prop.ShadowOff()
         self.renderer.AddViewProp(self.scalar_bar)
+        self.set_default_view()
 
         self.highlight_polydata = vtk.vtkPolyData()
         self.highlight_mapper = vtk.vtkPolyDataMapper()
@@ -97,7 +112,9 @@ class VTKScatterplot:
         self.axes.SetYTitle(y_title)
         self.axes.SetZTitle(z_title)
         if previous_axes != tuple(titles):
-            self.renderer.ResetCamera(bounds)
+            self.frame_camera(bounds)
+        else:
+            self.renderer.ResetCameraClippingRange(bounds)
 
     def update_colors(self, variable, palette, values):
         categories = variable.get("categories", {})
@@ -117,9 +134,10 @@ class VTKScatterplot:
             table.SetRange(float(values.min()), float(values.max()))
 
         name, unit = variable["name"], variable["unit"]
-        self.scalar_bar.SetTitle(f"{name} ({unit})" if unit else name)
-        self.scalar_bar.SetPosition(0.82, 0.66 if categories else 0.1)
-        self.scalar_bar.SetHeight(0.32 if categories else 0.8)
+        self.scalar_bar.SetTitle(fill(f"{name} ({unit})" if unit else name, width=17))
+        height = min(0.82, 0.12 + 0.035 * len(categories)) if categories else 0.5
+        self.scalar_bar.SetPosition(0.86, 0.08 if categories else 0.25)
+        self.scalar_bar.SetHeight(height)
         self.scalar_bar.SetDrawTickLabels(not categories)
         self.scalar_bar.SetDrawAnnotations(bool(categories))
 
@@ -129,9 +147,17 @@ class VTKScatterplot:
     def reset_camera(self):
         if not self.polydata.GetNumberOfPoints():
             return
-        camera = self.renderer.GetActiveCamera()
-        camera.SetPosition(0, 0, 1)
-        camera.SetFocalPoint(0, 0, 0)
-        camera.SetViewUp(0, 1, 0)
-        self.renderer.ResetCamera(self.polydata.GetBounds())
+        self.set_default_view()
+        self.frame_camera(self.polydata.GetBounds())
         self.render()
+
+    def set_default_view(self):
+        camera = self.renderer.GetActiveCamera()
+        camera.SetPosition(1.4, -1.8, 1.05)
+        camera.SetFocalPoint(0, 0, 0)
+        camera.SetViewUp(0, 0, 1)
+        camera.SetWindowCenter(0.18, 0)
+
+    def frame_camera(self, bounds):
+        self.renderer.ResetCamera(bounds)
+        self.renderer.GetActiveCamera().Zoom(0.88)

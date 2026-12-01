@@ -89,17 +89,20 @@ def joined_column(dataset, code):
 
 
 def load_nhanes_data(data_dir, datasets, requested, loaded, unavailable):
-    columns = {
-        "DEMO_L": {"RIDAGEYR", "RIAGENDR", "RIDRETH3", *SURVEY_COLUMNS},
-        "BMX_L": {"BMXBMI"},
-        "BPXO_L": set(SYSTOLIC + DIASTOLIC),
-    }
+    columns = {"DEMO_L": set(SURVEY_COLUMNS)}
+    derived = {code for dataset, code in requested if dataset == DERIVED}
     ratios = {"WaistToHeight": "BMXHT", "WaistToHip": "BMXHIP"}
+    paired = derived & {"PulsePressure", "MeanArterialPressure"}
+    pressure = {
+        name: readings for name, readings in (("SystolicMean", SYSTOLIC), ("DiastolicMean", DIASTOLIC))
+        if paired or name in derived
+    }
+    for readings in pressure.values():
+        columns.setdefault("BPXO_L", set()).update(readings)
+    for code in derived & ratios.keys():
+        columns.setdefault("BMX_L", set()).update(("BMXWAIST", ratios[code]))
     for dataset, code in requested:
-        if dataset == DERIVED:
-            if code in ratios:
-                columns["BMX_L"].update(("BMXWAIST", ratios[code]))
-        else:
+        if dataset != DERIVED:
             columns.setdefault(dataset, set()).add(code)
 
     result = None
@@ -124,13 +127,15 @@ def load_nhanes_data(data_dir, datasets, requested, loaded, unavailable):
             part = part.assign(**{joined_column(dataset, "SEQN"): part["SEQN"]})
         result = part if result is None else result.merge(part, on="SEQN", how="left", validate="one_to_one")
 
-    result["SystolicMean"] = result[SYSTOLIC].mean(axis=1)
-    result["DiastolicMean"] = result[DIASTOLIC].mean(axis=1)
-    result["PulsePressure"] = result["SystolicMean"] - result["DiastolicMean"]
-    result["MeanArterialPressure"] = (result["SystolicMean"] + 2 * result["DiastolicMean"]) / 3
-    for code, denominator in ratios.items():
-        if (DERIVED, code) in requested:
-            result[code] = result["BMXWAIST"] / result[denominator].where(result[denominator] > 0)
+    for name, readings in pressure.items():
+        result[name] = result[readings].mean(axis=1)
+    if "PulsePressure" in derived:
+        result["PulsePressure"] = result["SystolicMean"] - result["DiastolicMean"]
+    if "MeanArterialPressure" in derived:
+        result["MeanArterialPressure"] = (result["SystolicMean"] + 2 * result["DiastolicMean"]) / 3
+    for code in derived & ratios.keys():
+        denominator = result[ratios[code]]
+        result[code] = result["BMXWAIST"] / denominator.where(denominator > 0)
     return result
 
 

@@ -31,6 +31,8 @@ class VariableTree(QWidget):
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["NHANES 2021–2023", "Status"])
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.tree)
@@ -141,15 +143,17 @@ class VariableTree(QWidget):
     def update_statuses(self):
         self.local = {dataset for dataset in self.branches if xpt_path(self.data_dir, dataset).exists()}
         for dataset, item in self.branches.items():
-            availability = "Local" if dataset in self.local else "Remote"
+            location = "Local" if dataset in self.local else "Remote"
+            availability = location
             if dataset in self.unavailable:
-                availability = f"{availability} · No join" if dataset in self.local else "Unavailable"
+                availability = "No join"
             elif not self.datasets.get(dataset, {}).get("download_url") and dataset not in self.local:
                 availability = "Unavailable"
             elif not item.childCount():
-                availability = f"{availability} · Reference"
+                availability = "Reference"
             item.setText(1, availability)
-            item.setToolTip(1, self.unavailable.get(dataset, availability))
+            detail = f"{location} · {availability}" if location != availability else location
+            item.setToolTip(1, self.unavailable.get(dataset, detail))
         self.filter_tree()
 
     def filter_tree(self):
